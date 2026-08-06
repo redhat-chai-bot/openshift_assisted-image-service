@@ -338,6 +338,83 @@ var _ = Context("with test files", func() {
 				// Net change: 121 - 43 = 78 chars
 				Expect(config.Size).To(Equal(int64(1024 + 78)))
 			})
+
+			It("skips grub and isolinux config for s390x", func() {
+				// Create a temporary directory without grub.cfg or isolinux.cfg
+				// to simulate s390x ISO layout (which uses zipl, not GRUB/isolinux)
+				tmpDir, err := os.MkdirTemp("", "kargs-s390x-test")
+				Expect(err).ToNot(HaveOccurred())
+				defer os.RemoveAll(tmpDir)
+
+				kargsDir := filepath.Join(tmpDir, "coreos")
+				err = os.MkdirAll(kargsDir, 0755)
+				Expect(err).ToNot(HaveOccurred())
+
+				kargsPath := filepath.Join(kargsDir, "kargs.json")
+				originalJSON := `{
+  "default": "random.trust_cpu=on rd.luks.options=discard ignition.firstboot ignition.platform.id=metal coreos.liveiso=rhcos-416.94.202404301731-0",
+  "files": [],
+  "size": 1024
+}`
+				err = os.WriteFile(kargsPath, []byte(originalJSON), 0600)
+				Expect(err).ToNot(HaveOccurred())
+
+				// Call updateKargs with s390x arch - should succeed without grub.cfg or isolinux.cfg
+				err = updateKargs(tmpDir, testRootFSURL, false, "s390x")
+				Expect(err).ToNot(HaveOccurred())
+
+				// Read the file back and verify it's valid JSON
+				updatedData, err := os.ReadFile(kargsPath)
+				Expect(err).ToNot(HaveOccurred())
+
+				var config kargsConfig
+				err = json.Unmarshal(updatedData, &config)
+				Expect(err).ToNot(HaveOccurred())
+
+				// Verify the default kargs were still updated
+				Expect(config.Default).To(ContainSubstring("coreos.live.rootfs_url"))
+				Expect(config.Default).To(ContainSubstring(testRootFSURL))
+				Expect(config.Default).ToNot(ContainSubstring("coreos.liveiso"))
+			})
+
+			It("skips isolinux config for ppc64le", func() {
+				// Create a temporary directory with grub.cfg but no isolinux.cfg
+				// to simulate ppc64le ISO layout
+				tmpDir, err := os.MkdirTemp("", "kargs-ppc64le-test")
+				Expect(err).ToNot(HaveOccurred())
+				defer os.RemoveAll(tmpDir)
+
+				kargsDir := filepath.Join(tmpDir, "coreos")
+				err = os.MkdirAll(kargsDir, 0755)
+				Expect(err).ToNot(HaveOccurred())
+
+				// Create EFI/fedora directory with grub.cfg (ppc64le has GRUB)
+				err = os.MkdirAll(filepath.Join(tmpDir, "EFI/fedora"), 0755)
+				Expect(err).ToNot(HaveOccurred())
+
+				grubConfig := "\tlinux /images/pxeboot/vmlinuz random.trust_cpu=on rd.luks.options=discard ignition.firstboot ignition.platform.id=metal coreos.liveiso=rhcos-416.94.202404301731-0\n\tinitrd /images/pxeboot/initrd.img /images/ignition.img\n"
+				err = os.WriteFile(filepath.Join(tmpDir, "EFI/fedora/grub.cfg"), []byte(grubConfig), 0600)
+				Expect(err).ToNot(HaveOccurred())
+
+				kargsPath := filepath.Join(kargsDir, "kargs.json")
+				originalJSON := `{
+  "default": "random.trust_cpu=on rd.luks.options=discard ignition.firstboot ignition.platform.id=metal coreos.liveiso=rhcos-416.94.202404301731-0",
+  "files": [],
+  "size": 1024
+}`
+				err = os.WriteFile(kargsPath, []byte(originalJSON), 0600)
+				Expect(err).ToNot(HaveOccurred())
+
+				// Call updateKargs with ppc64le arch - should succeed without isolinux.cfg
+				err = updateKargs(tmpDir, testRootFSURL, false, "ppc64le")
+				Expect(err).ToNot(HaveOccurred())
+
+				// Verify grub.cfg was still modified
+				grubContent, err := os.ReadFile(filepath.Join(tmpDir, "EFI/fedora/grub.cfg"))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(string(grubContent)).To(ContainSubstring("coreos.live.rootfs_url"))
+				Expect(string(grubContent)).ToNot(ContainSubstring("coreos.liveiso"))
+			})
 		})
 	})
 })
